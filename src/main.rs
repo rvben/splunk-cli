@@ -72,7 +72,7 @@ async fn main() -> ExitCode {
                         let mut error = Error::new("interrupted", "Output interrupted");
                         if let Some(job) = job { error.details = serde_json::json!({"job_id": job}); error.hint = Some("The Splunk job is still available; retrieve it with jobs results or jobs export.".into()); }
                         let code = error.exit_code();
-                        fail(error, json_output);
+                        let _ = fail(error, json_output);
                         // The writer can be blocked on a downstream pipe. Runtime shutdown
                         // would wait for that blocking thread; no remote work remains here.
                         std::process::exit(i32::from(code));
