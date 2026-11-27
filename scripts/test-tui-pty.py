@@ -141,8 +141,8 @@ try:
             wait(b"Sign-in method")
             send(b"token\r")
             wait(b"Splunk token (hidden)")
-            # Paste immediately after seeing the prompt. Echo must already be off.
-            send(f"{token}\r".encode())
+            # Paste immediately after seeing the prompt, with a line-feed terminator.
+            send(f"{token}\n".encode())
             wait(b"authenticated")
             done()
             assert token.encode() not in data

@@ -367,6 +367,8 @@ fn hidden_secret(prompt: &str) -> Result<String> {
                 KeyCode::Char('c' | 'd') => {
                     return Err(Error::new("interrupted", "Login canceled"));
                 }
+                // A line feed pasted into a raw terminal arrives as Ctrl-J.
+                KeyCode::Char('j') if key.kind == KeyEventKind::Press => return Ok(value),
                 KeyCode::Char('u') => value.clear(),
                 KeyCode::Char('h') => {
                     value.pop();
