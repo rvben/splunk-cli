@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/rvben/splunk-cli/compare/v0.1.0...v0.1.1) - 2026-11-27
+
+### Added
+
+- add an interactive SPL workspace and guided sign-in ([0f7627e](https://github.com/rvben/splunk-cli/commit/0f7627e2b0c9676c54686f5105c458503139829f))
+
 ## [0.1.0](https://github.com/rvben/splunk-cli/compare/v0.0.3...v0.1.0) - 2026-11-04
 
 ### Added
