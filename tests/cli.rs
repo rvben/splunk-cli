@@ -2781,3 +2781,24 @@ fn canceling_browser_login_terminates_the_browser_and_removes_its_private_profil
         "Canceled login saved connection state"
     );
 }
+
+#[test]
+fn tui_snapshot_is_offline_and_live_mode_requires_a_terminal() {
+    let snapshot = command(&["tui", "--demo", "--snapshot"])
+        .env("SPLUNK_CONFIG", "/dev/null/missing-config")
+        .output()
+        .unwrap();
+    assert!(snapshot.status.success());
+    let text = String::from_utf8(snapshot.stdout).unwrap();
+    assert!(text.contains("Offline sample"));
+    assert!(text.contains("demo-1842"));
+    assert!(!text.contains('\x1b'));
+    let live = command(&["tui"]).output().unwrap();
+    assert_eq!(live.status.code(), Some(2));
+    assert!(live.stdout.is_empty());
+    assert!(
+        String::from_utf8(live.stderr)
+            .unwrap()
+            .contains("requires terminal")
+    );
+}

@@ -802,6 +802,18 @@ enum BrowserBackend {
     WindowsBridge(Option<OsString>),
 }
 
+pub(crate) fn browser_available(preference: Option<OsString>) -> bool {
+    match select_browser_backend(preference) {
+        Ok(BrowserBackend::Native(_)) => {
+            !cfg!(target_os = "linux")
+                || std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+                || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+        }
+        Ok(BrowserBackend::WindowsBridge(_)) => powershell_program().is_some(),
+        Err(_) => false,
+    }
+}
+
 fn select_browser_backend(preference: Option<OsString>) -> Result<BrowserBackend> {
     if cfg!(target_os = "windows") {
         return Ok(BrowserBackend::WindowsBridge(preference));
@@ -1060,15 +1072,18 @@ fn looks_like_windows_browser_preference(preference: &OsStr) -> bool {
             && matches!(bytes[2], b'\\' | b'/'))
 }
 
+fn powershell_program() -> Option<PathBuf> {
+    ["powershell.exe", "pwsh.exe"]
+        .into_iter()
+        .find_map(find_in_path)
+}
+
 async fn windows_browser_session(
     web_url: &str,
     browser_override: Option<&OsStr>,
     progress: &mut ProgressReporter<'_>,
 ) -> Result<String> {
-    let powershell = ["powershell.exe", "pwsh.exe"]
-        .into_iter()
-        .find_map(find_in_path)
-        .ok_or_else(|| {
+    let powershell = powershell_program().ok_or_else(|| {
             Error::usage(
                 "WSL browser sign-in needs Windows PowerShell interop; ensure powershell.exe is available on PATH",
             )

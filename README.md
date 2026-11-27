@@ -27,20 +27,23 @@ cargo install --path . --locked
 
 ## Connect
 
-Use the **management URL**, usually port 8089, rather than the Splunk Web URL
-on port 8000. Splunk Cloud deployments may require REST API access to be enabled
-and your source IP to be allowed by an administrator.
+Start with a Splunk hostname, Web URL, or management URL. Guided setup shows
+the proposed endpoints before asking for credentials. The management API
+usually listens on port 8089. Splunk Cloud deployments may require REST API
+access and an administrator-managed IP allowlist.
 
 ```sh
+splunk-cli --profile work tui
+# Or set up a profile from the command line:
 splunk-cli init --profile work
 splunk-cli profile use work
 splunk-cli doctor
-splunk-cli auth status
-splunk-cli server info
 ```
 
-`init` (or `auth login`) prompts for the management URL (if not already configured), an
-authentication method, and a hidden token or password. Credentials are validated
+`init` (or `auth login`) offers browser sign-in, a hidden token prompt, and a
+hidden password prompt for local Splunk accounts. Guided setup suggests browser
+sign-in when a supported browser backend is available and lets you override
+the Splunk Web URL before it opens. Credentials are validated
 against Splunk before saving in macOS Keychain, Windows Credential Manager, or
 Linux Secret Service. When no credential store is available (for example on
 WSL), an interactive login asks before saving to `credentials.json` next to the
@@ -119,6 +122,35 @@ cleaned up. The five-minute deadline includes browser protocol requests. The
 localhost debugging channel bypasses HTTP proxies; management API calls use the
 normal `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment settings. `--ca-cert`
 configures API trust; the browser uses its own certificate trust settings.
+
+## Terminal workspace
+
+```sh
+splunk-cli tui                      # Guided sign-in on first run
+splunk-cli --profile work tui --job JOB_ID
+splunk-cli tui --demo               # Sample data, offline
+splunk-cli tui --demo --snapshot    # Plain-text preview, no terminal required
+```
+
+The workspace puts SPL and time bounds above a paginated results table.
+Wide terminals show the selected record beside the table. On a narrow terminal,
+press Enter to open the record. Use `--no-color` or `NO_COLOR` for monochrome.
+
+| Key | Action |
+| --- | --- |
+| `/`, `t` | Edit SPL or time bounds. Tab moves between fields. |
+| `x`, then Enter | Review and submit one job. SPL can write data. |
+| `r` | Check the current job and fetch results when complete, or reload the current list. |
+| `1`, `2`, `3` | Switch between Results, Jobs, and Saved searches. |
+| `↑` / `↓` or `j` / `k`, Enter | Select and inspect a row, open a job, or load saved SPL into the editor. |
+| `n` / `p` | Next or previous page. |
+| `?`, `q` | Open help or quit. |
+
+Job progress updates on demand. The job ID stays visible so you can return to
+it or use `jobs results` and `jobs export` from the shell. If a saved credential
+expires, press Enter to sign in again. The workspace keeps the draft and
+selected job and resumes browsing after sign-in. If environment credentials
+are configured, update them in the shell before reopening the workspace.
 
 ## Search
 

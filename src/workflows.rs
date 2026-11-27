@@ -289,9 +289,57 @@ pub async fn execute(cli: &Cli) -> Result<Value> {
             .await?;
             Ok(json!({"authenticated": true, "context": user}))
         }
-        Command::Schema { .. } | Command::Completions { .. } => {
+        Command::Tui(_) | Command::Schema { .. } | Command::Completions { .. } => {
             unreachable!("offline commands are handled by main")
         }
+    }
+}
+
+pub(crate) async fn workspace_connect(cli: &Cli) -> Result<()> {
+    show(
+        &client(cli)?.without_warning_output(),
+        false,
+        &["authentication", "current-context"],
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn workspace_submit(
+    cli: &Cli,
+    query: &str,
+    earliest: &str,
+    latest: &str,
+) -> Result<String> {
+    let parameters = query_parameters(query, earliest, latest)?;
+    create(
+        &client(cli)?.without_warning_output(),
+        &["search", "jobs"],
+        &parameters,
+    )
+    .await
+}
+
+pub(crate) async fn workspace_list(cli: &Cli, saved_searches: bool, page: &Page) -> Result<Value> {
+    let path = if saved_searches {
+        ["saved", "searches"]
+    } else {
+        ["search", "jobs"]
+    };
+    list(&client(cli)?.without_warning_output(), true, &path, page).await
+}
+
+/// Read job status once and fetch the requested page if it is complete.
+pub(crate) async fn workspace_job(cli: &Cli, id: &str, page: &Page) -> Result<Value> {
+    let client = client(cli)?.without_warning_output();
+    let state = show(&client, true, &["search", "jobs", id], &[]).await?;
+    if check_state(&state)? {
+        results(&client, id, page, Some(state))
+            .await
+            .map(|results| json!({"state": "DONE", "page": results}))
+    } else {
+        Ok(json!({"state": state.get("dispatchState"), "progress": state.get("doneProgress")}))
     }
 }
 

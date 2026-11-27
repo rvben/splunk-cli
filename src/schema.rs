@@ -61,7 +61,7 @@ fn describe(command: &clap::Command, name: &str) -> Value {
         .get_arguments()
         .any(|a| matches!(a.get_id().as_str(), "limit" | "max_results"));
     let effects = match name {
-        "search" | "jobs create" | "saved-searches run" => "non_idempotent",
+        "search" | "jobs create" | "saved-searches run" | "tui" => "non_idempotent",
         "jobs cancel" | "jobs delete" | "config set" | "auth login" | "auth logout" | "init"
         | "profile use" | "profile remove" | "profile rename" | "config unset" | "auth migrate" => {
             "idempotent"
@@ -91,6 +91,12 @@ fn describe(command: &clap::Command, name: &str) -> Value {
         }
     }
     match name {
+        "tui" => {
+            value["stdout_schema"] = json!({"type":"string"});
+            value["x-interactive"] = json!(
+                "Requires terminal stdin, stdout, and stderr, except for the offline text snapshot (--demo --snapshot). Use jobs and search commands for structured output. Running SPL in the workspace requires explicit confirmation."
+            );
+        }
         "search check" => {
             value["stdout_schema"] = json!({"type":"object","required":["valid","parse_only","parsed"],"properties":{"valid":{"const":true},"parse_only":{"const":true},"parsed":{"type":"object"}}});
         }

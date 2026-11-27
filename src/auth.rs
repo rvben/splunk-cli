@@ -325,6 +325,73 @@ fn line(prompt: &str) -> Result<String> {
     Ok(value.trim().to_owned())
 }
 
+fn setup_line(prompt: &str) -> Result<String> {
+    let answer = line(prompt)?;
+    if answer == ":q" {
+        return Err(Error::new("interrupted", "Login canceled"));
+    }
+    Ok(answer)
+}
+
+fn hidden_secret(prompt: &str) -> Result<String> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+
+    struct RestoreTerminal;
+
+    impl Drop for RestoreTerminal {
+        fn drop(&mut self) {
+            let _ = disable_raw_mode();
+            crate::output::diagnostic(format_args!(""));
+        }
+    }
+
+    // Turn off terminal echo before the prompt becomes visible.
+    enable_raw_mode()?;
+    let _restore = RestoreTerminal;
+    write!(std::io::stderr().lock(), "{prompt}: ")?;
+    std::io::stderr().flush()?;
+
+    let mut value = String::new();
+    loop {
+        let Event::Key(key) = read()? else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            match key.code {
+                KeyCode::Char('c' | 'd') => {
+                    return Err(Error::new("interrupted", "Login canceled"));
+                }
+                KeyCode::Char('u') => value.clear(),
+                KeyCode::Char('h') => {
+                    value.pop();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match key.code {
+            KeyCode::Enter if key.kind == KeyEventKind::Press => return Ok(value),
+            KeyCode::Esc => return Err(Error::new("interrupted", "Login canceled")),
+            KeyCode::Backspace => {
+                value.pop();
+            }
+            KeyCode::Char(ch) if !ch.is_control() => {
+                if value.len() + ch.len_utf8() > MAX_SECRET {
+                    return Err(Error::usage("Credential exceeds 64 KiB"));
+                }
+                value.push(ch);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn validate_secret(secret: String) -> Result<String> {
     if secret.is_empty() || secret.len() > MAX_SECRET || secret.chars().any(char::is_control) {
         return Err(Error::usage(
@@ -368,10 +435,25 @@ fn choose_store(
     if insecure_storage {
         return Ok(Box::new(file));
     }
-    let Err(error) = KeyringStore.load(&account(options, settings)?) else {
+    let account = account(options, settings)?;
+    let current_file = interactive
+        && config::read(options)?
+            .credential_states
+            .get(&account)
+            .and_then(|state| state.store.as_deref())
+            == Some("file");
+    if current_file
+        && confirm(&format!(
+            "Keep using the protected plaintext file at {}?",
+            crate::output::terminal(&file.path.to_string_lossy())
+        ))?
+    {
+        return Ok(Box::new(file));
+    }
+    let Err(error) = KeyringStore.load(&account) else {
         return Ok(Box::new(KeyringStore));
     };
-    if interactive {
+    if interactive && !current_file {
         crate::output::diagnostic(format_args!("{}", crate::output::terminal(&error.message)));
         if confirm(&format!(
             "Save credentials in plaintext at {} (mode 0600) instead?",
@@ -381,6 +463,111 @@ fn choose_store(
         }
     }
     Err(error)
+}
+
+fn suggested_endpoints(input: &str) -> Result<(String, Option<String>)> {
+    let input = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let mut url = config::validate_url(&input)?;
+    // Keep a URL with an explicit management port, including its proxy prefix.
+    // Splunk Web and the management API can have separate prefixes.
+    if url.port().is_some_and(|port| port != 8000) {
+        return Ok((url.to_string(), None));
+    }
+    let web = url.to_string();
+    url.set_scheme("https")
+        .map_err(|_| Error::usage("Invalid Splunk URL scheme"))?;
+    url.set_port(Some(8089))
+        .map_err(|_| Error::usage("Invalid Splunk host"))?;
+    url.set_path("/");
+    Ok((url.to_string(), Some(web)))
+}
+
+fn prompt_endpoints(options: &mut Connection) -> Result<()> {
+    crate::output::diagnostic(format_args!("Type :q at a setup prompt to return."));
+    let (management, web) = loop {
+        let input = setup_line("Splunk hostname, Web URL, or management URL")?;
+        match suggested_endpoints(&input) {
+            Ok(endpoints) => break endpoints,
+            Err(error) => crate::output::diagnostic(format_args!("{}", error.message)),
+        }
+    };
+    options.url = Some(loop {
+        let answer = setup_line(&format!("Management API [{}]", management))?;
+        if answer.is_empty() {
+            break management;
+        }
+        match config::validate_url(&answer) {
+            Ok(url) => break url.to_string(),
+            Err(error) => crate::output::diagnostic(format_args!("{}", error.message)),
+        }
+    });
+    if options.web_url.is_none() {
+        let name = config::profile_name(options)?;
+        let file = config::read(options)?;
+        if file
+            .profiles
+            .get(&name)
+            .and_then(|profile| profile.web_url.as_ref())
+            .is_none()
+        {
+            options.web_url = web;
+        }
+    }
+    Ok(())
+}
+
+fn prompt_method(
+    options: &mut Connection,
+    browser: Option<std::ffi::OsString>,
+) -> Result<LoginMethod> {
+    let settings = config::resolve(options)?;
+    crate::output::diagnostic(format_args!(
+        "\nSign in to {}\n  Management API  {}\n  Splunk Web      {}",
+        crate::output::terminal(&config::profile_name(options)?),
+        settings.url,
+        settings.web_url,
+    ));
+    let default = if crate::browser::browser_available(browser) {
+        "browser"
+    } else {
+        "token"
+    };
+    crate::output::diagnostic(format_args!(
+        "\n  browser   Sign in through Splunk Web (SSO)\n  token     Paste an existing Splunk token\n  password  Use a local Splunk account\n  :q        Cancel sign-in"
+    ));
+    let method = loop {
+        let answer = setup_line(&format!("Sign-in method [{default}]"))?;
+        match if answer.is_empty() {
+            default
+        } else {
+            answer.as_str()
+        } {
+            "1" | "token" => break LoginMethod::Token,
+            "2" | "password" => break LoginMethod::Password,
+            "3" | "browser" | "sso" => break LoginMethod::Browser,
+            _ => crate::output::diagnostic(format_args!("Choose browser, token, or password.")),
+        }
+    };
+    if matches!(method, LoginMethod::Browser) {
+        loop {
+            let answer = setup_line(&format!("Splunk Web URL [{}]", settings.web_url))?;
+            if answer.is_empty() {
+                break;
+            }
+            match config::validate_web_url(&answer) {
+                Ok(url) => {
+                    options.web_url = Some(url.to_string());
+                    break;
+                }
+                Err(error) => crate::output::diagnostic(format_args!("{}", error.message)),
+            }
+        }
+    }
+    Ok(method)
 }
 
 pub struct LoginRequest<'a> {
@@ -417,30 +604,20 @@ pub async fn login(cli: &Cli, request: LoginRequest<'_>) -> Result<Value> {
         return Err(Error::usage("--username requires --method password"));
     }
     options.profile = Some(config::profile_name(&options)?);
-    // Read existing connection settings before prompting, so a malformed config
-    // is never silently replaced. Only a missing URL is filled interactively.
+    // Read existing settings first so malformed config is never replaced by setup.
     if !token_stdin && config::configured_url(&options)?.is_none() {
-        options.url = Some(line("Splunk management URL (usually https://host:8089)")?);
+        if method.is_none() {
+            prompt_endpoints(&mut options)?;
+        } else {
+            options.url = Some(line("Splunk management URL (usually https://host:8089)")?);
+        }
     }
-    let settings = config::resolve(&options)?;
     let method = match (token_stdin, method) {
         (true, _) => LoginMethod::Token,
         (false, Some(method)) => method,
-        (false, None) => match line(
-            "Authentication: 1) token [default], 2) username/password, 3) browser (SSO)",
-        )?
-        .as_str()
-        {
-            "" | "1" | "token" => LoginMethod::Token,
-            "2" | "password" => LoginMethod::Password,
-            "3" | "browser" => LoginMethod::Browser,
-            _ => {
-                return Err(Error::usage(
-                    "Choose 1 (token), 2 (username/password), or 3 (browser)",
-                ));
-            }
-        },
+        (false, None) => prompt_method(&mut options, browser.clone())?,
     };
+    let settings = config::resolve(&options)?;
     let store = choose_store(
         &options,
         &settings,
@@ -452,9 +629,7 @@ pub async fn login(cli: &Cli, request: LoginRequest<'_>) -> Result<Value> {
     } else {
         match method {
             LoginMethod::Token => Credentials::Bearer(validate_secret(
-                rpassword::prompt_password("Splunk token (hidden): ")?
-                    .trim()
-                    .to_owned(),
+                hidden_secret("Splunk token (hidden)")?.trim().to_owned(),
             )?),
             LoginMethod::Password => {
                 let user = match username {
@@ -471,7 +646,7 @@ pub async fn login(cli: &Cli, request: LoginRequest<'_>) -> Result<Value> {
                 }
                 Credentials::Basic(
                     user,
-                    validate_secret(rpassword::prompt_password("Splunk password (hidden): ")?)?,
+                    validate_secret(hidden_secret("Splunk password (hidden)")?)?,
                 )
             }
             LoginMethod::Browser => {
@@ -1376,5 +1551,34 @@ mod tests {
         ] {
             assert!(piped_token(token.as_bytes()).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod guided_endpoint_tests {
+    use super::suggested_endpoints;
+
+    #[test]
+    fn distinguishes_web_urls_from_management_urls_and_rejects_credentials() {
+        assert_eq!(
+            suggested_endpoints("splunk.example.com").unwrap(),
+            (
+                "https://splunk.example.com:8089/".into(),
+                Some("https://splunk.example.com/".into())
+            )
+        );
+        assert_eq!(
+            suggested_endpoints("https://splunk.example.com:8000/splunk").unwrap(),
+            (
+                "https://splunk.example.com:8089/".into(),
+                Some("https://splunk.example.com:8000/splunk/".into())
+            )
+        );
+        assert_eq!(
+            suggested_endpoints("https://splunk.example.com:9443/api").unwrap(),
+            ("https://splunk.example.com:9443/api/".into(), None)
+        );
+        assert!(suggested_endpoints("https://user:secret@splunk.example.com").is_err());
+        assert!(suggested_endpoints("https://splunk.example.com/?secret=abc").is_err());
     }
 }

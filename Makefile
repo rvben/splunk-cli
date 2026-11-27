@@ -1,4 +1,6 @@
-.PHONY: build release test test-live test-live-matrix lint fmt check conformance clean install release-patch release-minor release-major update-deps
+.PHONY: build release test test-tui-pty test-live test-live-matrix lint fmt check conformance clean install release-patch release-minor release-major update-deps
+
+DEBUG_BINARY = $(or $(CARGO_TARGET_DIR),target)/debug/splunk-cli
 
 build:
 	cargo build
@@ -8,6 +10,10 @@ release:
 
 test:
 	cargo test --locked
+
+# Unix-only terminal integration test with a local Splunk fixture.
+test-tui-pty: build
+	python3 scripts/test-tui-pty.py "$(DEBUG_BINARY)"
 
 # Opt-in, native x86 Docker daemon; supports homelab contexts / DOCKER_HOST.
 test-live:
@@ -28,7 +34,7 @@ check: lint test
 
 # Score the binary against The CLI Spec (clispec.dev). Requires `clispec`.
 conformance: build
-	python3 scripts/score-clispec.py ./target/debug/splunk-cli
+	python3 scripts/score-clispec.py "$(DEBUG_BINARY)"
 
 clean:
 	cargo clean

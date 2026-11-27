@@ -52,6 +52,7 @@ async fn main() -> ExitCode {
     };
     let json_output = cli.output.is_json();
     let result = match &cli.command {
+        Command::Tui(options) => splunk_cli::tui::run(&cli, options).await,
         Command::Schema { command } => {
             schema::filtered(&command.join(" ")).and_then(|value| output::write(&value, true))
         }

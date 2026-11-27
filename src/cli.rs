@@ -30,6 +30,7 @@ pub fn command() -> clap::Command {
             "splunk-cli profile rename" => " work production --dry-run",
             "splunk-cli profile remove" => " old --dry-run",
             "splunk-cli schema" => " jobs results",
+            "splunk-cli tui" => " --demo",
             "splunk-cli completions" => " zsh",
             _ => "",
         };
@@ -52,6 +53,7 @@ pub fn command() -> clap::Command {
   splunk-cli init --profile work
   splunk-cli profile use work
   splunk-cli doctor
+  splunk-cli tui
   splunk-cli search 'index=main error | stats count by host' --earliest -1h
   splunk-cli search --file query.spl
   splunk-cli jobs watch JOB_ID
@@ -69,7 +71,7 @@ pub struct Cli {
     /// Suppress progress messages on stderr.
     #[arg(short, long, global = true)]
     pub quiet: bool,
-    /// Disable color (output is currently always free of ANSI escapes).
+    /// Disable color in the terminal workspace.
     #[arg(long, global = true)]
     pub no_color: bool,
     #[command(subcommand)]
@@ -129,6 +131,8 @@ impl Format {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the interactive SPL search workspace.
+    Tui(Tui),
     /// Run SPL, wait for completion, and return one page with a reusable job ID.
     Search(Search),
     /// Manage asynchronous search jobs.
@@ -171,6 +175,19 @@ pub enum Command {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct Tui {
+    /// Start with sample data without connecting to Splunk.
+    #[arg(long, conflicts_with = "job")]
+    pub demo: bool,
+    /// Print an offline demo screen as plain text.
+    #[arg(long, requires = "demo")]
+    pub snapshot: bool,
+    /// Open an existing search job after connecting.
+    #[arg(long)]
+    pub job: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]

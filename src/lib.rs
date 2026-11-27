@@ -10,5 +10,6 @@ pub mod export;
 pub mod interrupt;
 pub mod output;
 pub mod schema;
+pub mod tui;
 pub mod workflows;
 pub use error::{Error, Result};

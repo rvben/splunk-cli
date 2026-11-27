@@ -78,7 +78,7 @@ pub struct Client {
     credentials: Credentials,
     /// Set when the credentials were saved by `auth login`, so auth failures say how to recover.
     relogin_hint: bool,
-    warnings: std::sync::Mutex<Warnings>,
+    warnings: Option<std::sync::Mutex<Warnings>>,
 }
 
 pub fn endpoint(settings: &Settings, namespaced: bool, segments: &[&str]) -> Result<Url> {
@@ -155,12 +155,17 @@ impl Client {
             settings,
             credentials,
             relogin_hint: false,
-            warnings: Default::default(),
+            warnings: Some(Default::default()),
         })
     }
 
     pub fn with_relogin_hint(mut self) -> Self {
         self.relogin_hint = true;
+        self
+    }
+
+    pub(crate) fn without_warning_output(mut self) -> Self {
+        self.warnings = None;
         self
     }
 
@@ -301,12 +306,11 @@ impl Client {
             return Ok(json!({}));
         }
         let value = parsed.map_err(|_| Error::invalid_response())?;
-        if let Some(messages) = value["messages"].as_array() {
+        if let (Some(warnings), Some(messages)) = (&self.warnings, value["messages"].as_array()) {
             for message in messages.iter().filter(|m| m["type"] == "WARN") {
                 if let Some(text) = message["text"].as_str() {
                     let text: String = self.credentials.redact(text).chars().take(2048).collect();
-                    let mut seen = self
-                        .warnings
+                    let mut seen = warnings
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if seen.seen.contains(&text) {
