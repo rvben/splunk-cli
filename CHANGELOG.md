@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/rvben/splunk-cli/compare/v0.1.2...v0.1.3) - 2026-11-27
+
+### Fixed
+
+- hand terminal input to guided sign-in without a background reader ([96a1ce4](https://github.com/rvben/splunk-cli/commit/96a1ce487a6122762aa3c7747767dee666e471c9))
+
 ## [0.1.2](https://github.com/rvben/splunk-cli/compare/v0.1.1...v0.1.2) - 2026-11-27
 
 ### Fixed
