@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - restore release checks on supported hosted runners ([1312b28](https://github.com/rvben/splunk-cli/commit/1312b2824fcfcda9bca3aa20a705a866f0647c50))
+- submit hidden credentials when a paste ends with a line feed ([1d7bb38](https://github.com/rvben/splunk-cli/commit/1d7bb381c712f2895795df63b0c50b708626d476))
 
 ## [0.1.1](https://github.com/rvben/splunk-cli/compare/v0.1.0...v0.1.1) - 2026-11-27
 
