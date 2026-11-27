@@ -170,11 +170,13 @@ try:
             state["expired"] = True
             send(b"r")
             mark = wait(b"Sign in to Splunk", mark)
-            # An extra Enter queued in the workspace must not choose the wizard default.
-            send(b"\r\r")
-            mark = wait(b"Sign-in method", mark)
-            send(b":q\r")
-            mark = wait(b"Login canceled", mark)
+            # Transfer stdin repeatedly. The prompt must accept input as soon as
+            # it appears, even with an extra Enter queued in the workspace.
+            for _ in range(30):
+                send(b"\r\r")
+                mark = wait(b"Sign-in method", mark)
+                send(b":q\r")
+                mark = wait(b"Login canceled", mark)
             send(b"\r")
             mark = wait(b"Sign-in method", mark)
             send(b"token\r")

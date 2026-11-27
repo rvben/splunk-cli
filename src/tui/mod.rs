@@ -9,13 +9,12 @@ use crate::{
 use crossterm::{
     cursor::Show,
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers,
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use futures_util::StreamExt;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use serde_json::Value;
 use std::{
@@ -616,9 +615,19 @@ impl Drop for Screen {
     }
 }
 
+async fn terminal_event() -> io::Result<Event> {
+    // Keep terminal reads on this task so the wizard can take over stdin.
+    loop {
+        if event::poll(Duration::ZERO)? {
+            return event::read();
+        }
+        tokio::time::sleep(Duration::from_millis(16)).await;
+    }
+}
+
 fn discard_pending_input() -> Result<()> {
-    while crossterm::event::poll(Duration::from_millis(1))? {
-        crossterm::event::read()?;
+    while event::poll(Duration::from_millis(1))? {
+        event::read()?;
     }
     Ok(())
 }
@@ -669,7 +678,6 @@ pub async fn run(cli: &Cli, options: &Tui) -> Result<()> {
     }
     let login_connection = session.connection.clone();
     let mut screen = Screen::open()?;
-    let mut events = EventStream::new();
     let mut pending = (!options.demo).then(|| request(&session, false, Operation::Connect));
     let mut label = "Checking connection";
     let mut submitting = false;
@@ -740,8 +748,7 @@ pub async fn run(cli: &Cli, options: &Tui) -> Result<()> {
                     }
                 }
             }
-            event = events.next() => {
-                let Some(event) = event else { return Ok(()); };
+            event = terminal_event() => {
                 match event? {
                     Event::Paste(text) if usable => {
                         if let Mode::Edit(field) = app.mode {
@@ -784,7 +791,6 @@ pub async fn run(cli: &Cli, options: &Tui) -> Result<()> {
                                     continue;
                                 }
                             }
-                            drop(events);
                             // Discard keystrokes queued for the workspace before the wizard owns stdin.
                             discard_pending_input()?;
                             drop(screen);
@@ -794,7 +800,6 @@ pub async fn run(cli: &Cli, options: &Tui) -> Result<()> {
                             }).await;
                             screen = Screen::open()?;
                             discard_pending_input()?;
-                            events = EventStream::new();
                             match signed_in {
                                 Ok(_) => {
                                     app.error = None;

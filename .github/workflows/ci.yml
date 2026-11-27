@@ -31,6 +31,9 @@ jobs:
         with:
           toolchain: 1.100.0
       - run: cargo test --locked
+      - name: Test interactive terminal handoff
+        if: runner.os != 'Windows'
+        run: make test-tui-pty
   msrv:
     env:
       RUSTUP_TOOLCHAIN: "1.90.0"
