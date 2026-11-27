@@ -54,12 +54,10 @@ for Splunk's server-side delay; they verify successful authentication first.
 
 These checks are deliberately separate from `make check`: they start licensed
 software and need native x86 resources. The live workflow runs the full matrix
-on a dedicated 4 GiB/2 CPU Husker VM with its own Docker daemon and repo-scoped
-runner. It runs weekly, by manual dispatch on main, and as a required PyPI
-publication gate. Checkout must be integrated into origin/main; pull requests
-and forks cannot enter this workflow. All external contributors require workflow
-approval. Keep those protections enabled and never approve untrusted code for
-homelab execution. The runner has no access to the host Docker socket.
+on a fresh GitHub-hosted x86_64 Ubuntu VM with its own Docker daemon. It runs
+weekly, by manual dispatch on main, and as a required PyPI publication gate.
+The checkout must be integrated into origin/main. The workflow only accepts
+main and version tags in the upstream repository.
 
 The suite also verifies migration between Secret Service and file storage,
 parse-only SPL checking, job search logs, interrupted streaming CSV recovery,

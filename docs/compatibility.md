@@ -45,9 +45,9 @@ old name.
 
 The v2 search API requires Splunk 9.0.1 or later. That API minimum is not a claim
 that every intervening Splunk version has been tested. The live CI matrix uses
-official digest-pinned Enterprise images, sequentially, on a dedicated x86_64
-Husker VM. It covers the public CLI with administrator and restricted user roles,
-hidden terminal login, Secret Service and file migration, real searches,
+official digest-pinned Enterprise images, sequentially, on a fresh GitHub-hosted
+x86_64 Ubuntu VM. It covers the public CLI with administrator and restricted
+user roles, hidden terminal login, Secret Service and file migration, real searches,
 parse-only checks, logs, bounded and streaming exports, recovery, and cleanup.
 
 | Environment | Validation |

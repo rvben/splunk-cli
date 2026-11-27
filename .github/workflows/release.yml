@@ -51,13 +51,12 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             manylinux: '2_28'
-          - os: macos-14
+          - os: macos-26
             target: aarch64-apple-darwin
             manylinux: auto
-          - os: macos-14
+          - os: macos-26-intel
             target: x86_64-apple-darwin
             manylinux: auto
-            cross: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             manylinux: auto
@@ -75,7 +74,6 @@ jobs:
       - name: Validate wheel metadata
         run: uvx --from twine==6.2.0 twine check --strict dist/*.whl
       - name: Smoke test installed wheel
-        if: ${{ !matrix.cross }}
         shell: bash
         run: |
           uv venv .wheel-smoke
