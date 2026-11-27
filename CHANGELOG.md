@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/rvben/splunk-cli/compare/v0.1.1...v0.1.2) - 2026-11-27
+
+### Fixed
+
+- restore release checks on supported hosted runners ([1312b28](https://github.com/rvben/splunk-cli/commit/1312b2824fcfcda9bca3aa20a705a866f0647c50))
+
 ## [0.1.1](https://github.com/rvben/splunk-cli/compare/v0.1.0...v0.1.1) - 2026-11-27
 
 ### Added
