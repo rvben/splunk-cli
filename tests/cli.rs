@@ -570,27 +570,61 @@ async fn empty_terminal_results_explain_the_next_step() {
     );
 }
 
+/// bash from PATH: build sandboxes such as Nix's have no `/bin/bash`.
 #[cfg(unix)]
-#[tokio::test]
-async fn browser_debugging_stays_on_loopback_when_http_proxies_are_configured() {
+fn bash() -> std::path::PathBuf {
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|directory| directory.join("bash"))
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or_else(|| "/bin/bash".into())
+}
+
+/// A Chromium stand-in speaking DevTools over `--remote-debugging-pipe`: it
+/// reads NUL-terminated commands on fd 3 and answers on fd 4, sending an
+/// unrelated event before every reply. It records its arguments in `args`,
+/// shows a Splunk page at `$BROWSER_TEST_WEB`, and runs `after_version` once
+/// it has answered `Browser.getVersion`.
+#[cfg(unix)]
+fn pipe_browser(dir: &std::path::Path, after_version: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let server = MockServer::start().await;
-    let proxy = MockServer::start().await;
-    let response = json!({"webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/browser/test"});
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(response.clone()))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(response))
-        .expect(0)
-        .mount(&proxy)
-        .await;
-    let dir = tempfile::tempdir().unwrap();
-    let browser = dir.path().join("fixture-chromium");
-    std::fs::write(&browser, "#!/bin/sh\nfor arg in \"$@\"; do\n case \"$arg\" in --user-data-dir=*) profile=${arg#*=};; esac\ndone\nprintf '%s\\n' \"$BROWSER_TEST_PORT\" > \"$profile/DevToolsActivePort\"\nexec sleep 60\n").unwrap();
+    let browser = dir.join("fixture-chromium");
+    let script = format!(
+        r#"#!{bash}
+printf '%s\n' "$@" > "$BROWSER_TEST_ARGS"
+re='"id":([0-9]+)'
+while IFS= read -r -d '' message <&3; do
+  [[ $message =~ $re ]] || exit 8
+  id=${{BASH_REMATCH[1]}}
+  case $message in
+    *Browser.getVersion*) result='{{"product":"Fixture/1.0"}}' ;;
+    *Target.getTargets*) result='{{"targetInfos":[{{"type":"page","targetId":"splunk","url":"'"$BROWSER_TEST_WEB"'/en-US/app/search"}}]}}' ;;
+    *Target.attachToTarget*) result='{{"sessionId":"page"}}' ;;
+    *Network.getCookies*) result='{{"cookies":[{{"name":"splunkd_8000","value":"pipe-key","domain":"127.0.0.1","path":"/","secure":false,"expires":-1}},{{"name":"splunkweb_csrf_token_8000","value":"csrf","domain":"127.0.0.1","path":"/","secure":false,"expires":-1}}]}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"method":"Target.targetCreated","params":{{}}}}\0' >&4
+  printf '{{"id":%s,"result":%s}}\0' "$id" "$result" >&4
+  case $message in *Browser.getVersion*) {after_version} ;; esac
+done
+"#,
+        bash = bash().display(),
+    );
+    std::fs::write(&browser, script).unwrap();
     std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o700)).unwrap();
+    browser
+}
+
+/// Run a browser login against `server` and wait at most `limit` for it.
+#[cfg(unix)]
+async fn pipe_login(
+    server: &MockServer,
+    dir: &std::path::Path,
+    browser: &std::path::Path,
+    limit: std::time::Duration,
+) -> Output {
     let mut cmd = command(&[
         "auth",
         "login",
@@ -599,20 +633,89 @@ async fn browser_debugging_stays_on_loopback_when_http_proxies_are_configured() 
         "--browser",
         browser.to_str().unwrap(),
         "--url",
-        "https://splunk.invalid:8089",
+        &server.uri(),
+        "--web-url",
+        &format!("{}/", server.uri()),
         "--insecure-storage",
         "--config",
-        dir.path().join("config.toml").to_str().unwrap(),
+        dir.join("config.toml").to_str().unwrap(),
     ]);
-    cmd.env("BROWSER_TEST_PORT", server.address().port().to_string())
-        .env("HTTP_PROXY", proxy.uri())
-        .env("http_proxy", proxy.uri())
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy");
-    let result = tokio::task::spawn_blocking(move || cmd.output().unwrap())
-        .await
-        .unwrap();
-    error(&result, 10, "transport");
+    cmd.env("BROWSER_TEST_ARGS", dir.join("args"))
+        .env("BROWSER_TEST_WEB", server.uri())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    tokio::task::spawn_blocking(move || {
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + limit;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("browser login did not finish within {limit:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_login_signs_in_over_the_devtools_pipe() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/services/authentication/current-context"))
+        .and(header("authorization", "Splunk pipe-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"entry": [{"content": {"username": "jane"}}]})),
+        )
+        .expect(1..)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let browser = pipe_browser(dir.path(), ":");
+    let out = pipe_login(
+        &server,
+        dir.path(),
+        &browser,
+        std::time::Duration::from_secs(30),
+    )
+    .await;
+    data(&out);
+    let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+    assert!(args.lines().any(|arg| arg == "--remote-debugging-pipe"));
+    assert!(
+        !args.contains("--remote-debugging-port"),
+        "a DevTools port is reachable by every local process: {args}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_closed_during_sign_in_is_reported_as_closed() {
+    let server = MockServer::start().await;
+    // An exit that closes the pipe, and one whose helper keeps the pipe open.
+    for after_version in ["exit 0", "sleep 30 & exit 0"] {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = pipe_browser(dir.path(), after_version);
+        let out = pipe_login(
+            &server,
+            dir.path(),
+            &browser,
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        let failure = error(&out, 3, "auth");
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains("browser closed before Splunk sign-in completed"),
+            "{after_version}: {failure}"
+        );
+    }
 }
 
 #[cfg(unix)]

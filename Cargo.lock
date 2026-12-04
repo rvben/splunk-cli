@@ -2737,6 +2737,7 @@ dependencies = [
  "futures-util",
  "jsonschema",
  "keyring",
+ "libc",
  "ratatui",
  "reqwest",
  "serde",

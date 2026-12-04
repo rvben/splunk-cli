@@ -46,7 +46,7 @@ impl BrowserProgress {
             Self::StartingPrivateBrowser => "starting a private browser".into(),
             Self::PrivateBrowserOpened => "private browser opened".into(),
             Self::WaitingForBrowserChannel => {
-                "waiting for the localhost-only browser sign-in channel".into()
+                "waiting for the private browser sign-in channel".into()
             }
             Self::BrowserChannelReady => "browser sign-in channel is ready".into(),
             Self::WaitingForSplunkPage => "waiting for an authenticated Splunk page".into(),
@@ -153,11 +153,10 @@ async fn chromium_browser_session(
     let private_mode = private_browsing_argument(browser);
     let profile = tempfile::tempdir().map_err(profile_error)?;
     progress.report(BrowserProgress::StartingPrivateBrowser);
-    let child = spawn_browser(
-        browser,
-        [
-            "--remote-debugging-port=0".into(),
-            "--remote-debugging-address=127.0.0.1".into(),
+    let arguments = DEVTOOLS_ARGUMENTS
+        .iter()
+        .map(|argument| argument.to_string())
+        .chain([
             format!("--user-data-dir={}", profile.path().display()),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
@@ -165,14 +164,76 @@ async fn chromium_browser_session(
             private_mode.into(),
             "--new-window".into(),
             settings.web_url.to_string(),
-        ],
-    )?;
+        ]);
+    #[cfg(unix)]
+    let (child, pipe) = spawn_chromium(browser, arguments)?;
+    #[cfg(not(unix))]
+    let child = spawn_browser(browser, arguments)?;
     progress.report(BrowserProgress::PrivateBrowserOpened);
     let mut process = NativeBrowser { child, profile };
     progress.report(BrowserProgress::WaitingForBrowserChannel);
-    let websocket_url = wait_for_debugger(&mut process).await?;
-    progress.report(BrowserProgress::BrowserChannelReady);
-    wait_for_cdp_session(&websocket_url, settings, Some(&mut process), progress).await
+    #[cfg(unix)]
+    let channel = Channel::Pipe(pipe);
+    #[cfg(not(unix))]
+    let channel = Channel::Socket(Box::new(connect_debugger(&mut process).await?));
+    let mut probe = CdpProbe { channel, id: 0 };
+    let session = async {
+        tokio::time::timeout(
+            BROWSER_START_TIMEOUT,
+            probe.command("Browser.getVersion", json!({}), None),
+        )
+        .await
+        .map_err(|_| browser_channel_timeout())??;
+        progress.report(BrowserProgress::BrowserChannelReady);
+        wait_for_browser_session(&mut probe, settings, None, progress).await
+    };
+    let result = tokio::select! {
+        result = session => result,
+        exited = browser_exit(&mut process) => return Err(exited),
+    };
+    match result {
+        // A channel that fails as the browser exits failed because it exited.
+        Err(error) if error.kind == "transport" => {
+            match tokio::time::timeout(BROWSER_EXIT_GRACE, browser_exit(&mut process)).await {
+                Ok(exited) => Err(exited),
+                Err(_) => Err(error),
+            }
+        }
+        result => result,
+    }
+}
+
+/// How the browser exposes DevTools. On Unix it reads commands from fd 3 and
+/// writes replies to fd 4, which no other local process can reach. Windows
+/// browsers take their pipe as inherited handles the standard library cannot
+/// pass, so there DevTools listens on an unpredictable port on 127.0.0.1.
+#[cfg(unix)]
+const DEVTOOLS_ARGUMENTS: &[&str] = &["--remote-debugging-pipe"];
+#[cfg(not(unix))]
+const DEVTOOLS_ARGUMENTS: &[&str] = &[
+    "--remote-debugging-port=0",
+    "--remote-debugging-address=127.0.0.1",
+];
+
+/// How long a failed browser channel waits for the browser's exit, which is
+/// then the reported cause.
+const BROWSER_EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// Resolves once the browser process has exited, with the error to report.
+async fn browser_exit(process: &mut NativeBrowser) -> Error {
+    loop {
+        if let Err(error) = process.ensure_running() {
+            return error;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn browser_channel_timeout() -> Error {
+    Error::new(
+        "transport",
+        "browser started but its private sign-in channel did not become available; set --browser (or SPLUNK_BROWSER) to Chrome, Edge, Chromium, or Firefox",
+    )
 }
 
 /// Firefox exposes WebDriver BiDi instead of CDP. Its BiDi server cannot read
@@ -238,19 +299,84 @@ fn firefox_profile() -> std::io::Result<tempfile::TempDir> {
     }
 }
 
-fn spawn_browser(browser: &Path, arguments: impl IntoIterator<Item = String>) -> Result<Child> {
-    std::process::Command::new(browser)
+fn browser_process(
+    browser: &Path,
+    arguments: impl IntoIterator<Item = String>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(browser);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn launch_error(browser: &Path, error: std::io::Error) -> Error {
+    Error::new(
+        "transport",
+        format!("failed to start browser {}: {error}", browser.display()),
+    )
+}
+
+fn spawn_browser(browser: &Path, arguments: impl IntoIterator<Item = String>) -> Result<Child> {
+    browser_process(browser, arguments)
         .spawn()
-        .map_err(|error| {
-            Error::new(
-                "transport",
-                format!("failed to start browser {}: {error}", browser.display()),
-            )
-        })
+        .map_err(|error| launch_error(browser, error))
+}
+
+/// Start a Chromium-family browser with fds 3 and 4 wired to a fresh pair of
+/// pipes for `--remote-debugging-pipe`.
+#[cfg(unix)]
+fn spawn_chromium(
+    browser: &Path,
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<(Child, DevToolsPipe)> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    let (command_read, command_write) = std::io::pipe().map_err(pipe_error)?;
+    let (reply_read, reply_write) = std::io::pipe().map_err(pipe_error)?;
+    let (command_fd, reply_fd) = (command_read.as_raw_fd(), reply_write.as_raw_fd());
+    let pipe = DevToolsPipe::new(command_write, reply_read)?;
+    let mut command = browser_process(browser, arguments);
+    // SAFETY: the closure runs in the child between fork and exec and calls
+    // only fcntl, dup2 and close, which are async-signal-safe, on descriptors
+    // this process owns.
+    unsafe {
+        command.pre_exec(move || {
+            // Copy both ends above fd 4 first, so neither dup2 overwrites the
+            // other's source; the copies also lack the close-on-exec flag the
+            // pipes were created with, which a dup2 onto the descriptor a
+            // source already occupies would keep.
+            let command_copy = libc::fcntl(command_fd, libc::F_DUPFD, 5);
+            let reply_copy = libc::fcntl(reply_fd, libc::F_DUPFD, 5);
+            if command_copy < 0
+                || reply_copy < 0
+                || libc::dup2(command_copy, 3) < 0
+                || libc::dup2(reply_copy, 4) < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(command_copy);
+            libc::close(reply_copy);
+            Ok(())
+        });
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| launch_error(browser, error))?;
+    // The browser has its own copies; with ours closed, its exit ends the
+    // stream the CLI reads.
+    drop((command_read, reply_write));
+    Ok((child, pipe))
+}
+
+#[cfg(unix)]
+fn pipe_error(error: std::io::Error) -> Error {
+    Error::new(
+        "transport",
+        format!("failed to open the browser DevTools pipe: {error}"),
+    )
 }
 
 fn executable_name(browser: &Path) -> String {
@@ -302,6 +428,20 @@ impl Drop for NativeBrowser {
     }
 }
 
+/// Connect to the DevTools WebSocket the browser announces in its profile.
+#[cfg(not(unix))]
+async fn connect_debugger(process: &mut NativeBrowser) -> Result<BrowserSocket> {
+    let websocket_url = wait_for_debugger(process).await?;
+    let (socket, _) = connect_async(websocket_url).await.map_err(|error| {
+        Error::new(
+            "transport",
+            format!("failed to connect to browser: {error}"),
+        )
+    })?;
+    Ok(socket)
+}
+
+#[cfg(not(unix))]
 async fn wait_for_debugger(process: &mut NativeBrowser) -> Result<String> {
     let http = reqwest::Client::builder()
         // The debugging endpoint is private to this machine. Sending it to a
@@ -327,10 +467,7 @@ async fn wait_for_debugger(process: &mut NativeBrowser) -> Result<String> {
             }
         }
         if started.elapsed() >= BROWSER_START_TIMEOUT {
-            return Err(Error::new(
-                "transport",
-                "browser started but its private sign-in channel did not become available; set --browser (or SPLUNK_BROWSER) to Chrome, Edge, Chromium, or Firefox",
-            ));
+            return Err(browser_channel_timeout());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -363,6 +500,106 @@ async fn wait_for_bidi_socket(process: &mut NativeBrowser) -> Result<BrowserSock
 
 type BrowserSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// The browser control channel: a WebSocket on 127.0.0.1, or on Unix the
+/// DevTools pipe a Chromium-family browser was started with.
+enum Channel {
+    Socket(Box<BrowserSocket>),
+    #[cfg(unix)]
+    Pipe(DevToolsPipe),
+}
+
+impl Channel {
+    async fn send(&mut self, text: String) -> Result<()> {
+        let sent = match self {
+            Self::Socket(socket) => socket
+                .send(Message::Text(text.into()))
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(unix)]
+            Self::Pipe(pipe) => match pipe.send(text).await {
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    return Err(channel_closed());
+                }
+                sent => sent.map_err(|error| error.to_string()),
+            },
+        };
+        sent.map_err(|error| {
+            Error::new(
+                "transport",
+                format!("failed to query browser session: {error}"),
+            )
+        })
+    }
+
+    /// The next message; `None` once the browser has closed the channel.
+    async fn recv(&mut self) -> Result<Option<String>> {
+        match self {
+            Self::Socket(socket) => {
+                while let Some(message) = socket.next().await {
+                    match message.map_err(channel_error)? {
+                        Message::Text(text) => return Ok(Some(text.as_str().into())),
+                        Message::Ping(data) => socket
+                            .send(Message::Pong(data))
+                            .await
+                            .map_err(channel_error)?,
+                        Message::Close(_) => return Ok(None),
+                        _ => {}
+                    }
+                }
+                Ok(None)
+            }
+            #[cfg(unix)]
+            Self::Pipe(pipe) => pipe.recv().await.map_err(channel_error),
+        }
+    }
+}
+
+/// DevTools over `--remote-debugging-pipe`: NUL-terminated JSON messages.
+#[cfg(unix)]
+struct DevToolsPipe {
+    sender: tokio::net::unix::pipe::Sender,
+    receiver: tokio::net::unix::pipe::Receiver,
+    buffer: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl DevToolsPipe {
+    fn new(writer: std::io::PipeWriter, reader: std::io::PipeReader) -> Result<Self> {
+        Ok(Self {
+            sender: tokio::net::unix::pipe::Sender::from_owned_fd(writer.into())
+                .map_err(pipe_error)?,
+            receiver: tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
+                .map_err(pipe_error)?,
+            buffer: Vec::new(),
+        })
+    }
+
+    async fn send(&mut self, text: String) -> std::io::Result<()> {
+        let mut framed = text.into_bytes();
+        framed.push(0);
+        self.sender.write_all(&framed).await
+    }
+
+    /// The next message; `None` once the browser has closed its end.
+    async fn recv(&mut self) -> std::io::Result<Option<String>> {
+        loop {
+            if let Some(end) = self.buffer.iter().position(|&byte| byte == 0) {
+                let mut message: Vec<u8> = self.buffer.drain(..=end).collect();
+                message.pop();
+                return String::from_utf8(message)
+                    .map(Some)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+            }
+            let mut chunk = [0_u8; 4096];
+            let read = self.receiver.read(&mut chunk).await?;
+            if read == 0 {
+                return Ok(None);
+            }
+            self.buffer.extend_from_slice(&chunk[..read]);
+        }
+    }
+}
+
 /// Browser-protocol operations the sign-in loop needs from an open browser.
 trait SessionProbe {
     type Page;
@@ -374,22 +611,6 @@ trait SessionProbe {
     async fn cookies(&mut self, page: &Self::Page, web_url: &str) -> Result<Value>;
 
     async fn release(&mut self, page: Self::Page);
-}
-
-async fn wait_for_cdp_session(
-    websocket_url: &str,
-    settings: &Settings,
-    process: Option<&mut NativeBrowser>,
-    progress: &mut ProgressReporter<'_>,
-) -> Result<String> {
-    let (socket, _) = connect_async(websocket_url).await.map_err(|error| {
-        Error::new(
-            "transport",
-            format!("failed to connect to browser: {error}"),
-        )
-    })?;
-    let mut probe = CdpProbe { socket, id: 0 };
-    wait_for_browser_session(&mut probe, settings, process, progress).await
 }
 
 async fn wait_for_browser_session<P: SessionProbe>(
@@ -464,7 +685,7 @@ fn browser_timeout_message(stage: &str) -> String {
 }
 
 struct CdpProbe {
-    socket: BrowserSocket,
+    channel: Channel,
     id: u64,
 }
 
@@ -480,7 +701,7 @@ impl CdpProbe {
         if let Some(session_id) = session_id {
             request["sessionId"] = Value::String(session_id.into());
         }
-        browser_command(&mut self.socket, self.id, request).await
+        browser_command(&mut self.channel, self.id, request).await
     }
 }
 
@@ -532,13 +753,16 @@ impl SessionProbe for CdpProbe {
 }
 
 struct BidiProbe {
-    socket: BrowserSocket,
+    channel: Channel,
     id: u64,
 }
 
 impl BidiProbe {
     async fn start(socket: BrowserSocket) -> Result<Self> {
-        let mut probe = Self { socket, id: 0 };
+        let mut probe = Self {
+            channel: Channel::Socket(Box::new(socket)),
+            id: 0,
+        };
         probe
             .command("session.new", json!({"capabilities": {}}))
             .await?;
@@ -548,7 +772,7 @@ impl BidiProbe {
     async fn command(&mut self, method: &str, params: Value) -> Result<Value> {
         self.id += 1;
         let request = json!({"id": self.id, "method": method, "params": params});
-        browser_command(&mut self.socket, self.id, request).await
+        browser_command(&mut self.channel, self.id, request).await
     }
 
     async fn close(mut self) {
@@ -643,65 +867,44 @@ fn channel_error(error: impl std::fmt::Display) -> Error {
     )
 }
 
-async fn browser_command(socket: &mut BrowserSocket, id: u64, request: Value) -> Result<Value> {
-    socket
-        .send(Message::Text(request.to_string().into()))
-        .await
-        .map_err(|error| {
+fn channel_closed() -> Error {
+    Error::new("transport", "browser closed its sign-in channel")
+}
+
+async fn browser_command(channel: &mut Channel, id: u64, request: Value) -> Result<Value> {
+    channel.send(request.to_string()).await?;
+    while let Some(text) = channel.recv().await? {
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
             Error::new(
                 "transport",
-                format!("failed to query browser session: {error}"),
+                format!("browser returned invalid session data: {error}"),
             )
         })?;
-    while let Some(message) = socket.next().await {
-        match message.map_err(channel_error)? {
-            Message::Text(text) => {
-                let value: Value = serde_json::from_str(text.as_str()).map_err(|error| {
-                    Error::new(
-                        "transport",
-                        format!("browser returned invalid session data: {error}"),
-                    )
-                })?;
-                if value.get("id").and_then(Value::as_u64) == Some(id) {
-                    if value.get("error").and_then(Value::as_str) == Some("unknown command") {
-                        return Err(Error::new(
-                            "transport",
-                            format!(
-                                "this browser version does not support `{}`, which browser sign-in needs; update the browser or set --browser to another installed browser",
-                                request["method"].as_str().unwrap_or("a required command")
-                            ),
-                        ));
-                    }
-                    if let Some(error) = value.get("error") {
-                        let detail = match value.get("message").and_then(Value::as_str) {
-                            Some(message) => format!("{error}: {message}"),
-                            None => error.to_string(),
-                        };
-                        return Err(Error::new(
-                            "transport",
-                            format!("browser rejected the session query: {detail}"),
-                        ));
-                    }
-                    return Ok(value);
-                }
-            }
-            Message::Ping(data) => socket
-                .send(Message::Pong(data))
-                .await
-                .map_err(channel_error)?,
-            Message::Close(_) => {
-                return Err(Error::new(
-                    "transport",
-                    "browser closed its sign-in channel",
-                ));
-            }
-            _ => {}
+        if value.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
         }
+        if value.get("error").and_then(Value::as_str) == Some("unknown command") {
+            return Err(Error::new(
+                "transport",
+                format!(
+                    "this browser version does not support `{}`, which browser sign-in needs; update the browser or set --browser to another installed browser",
+                    request["method"].as_str().unwrap_or("a required command")
+                ),
+            ));
+        }
+        if let Some(error) = value.get("error") {
+            let detail = match value.get("message").and_then(Value::as_str) {
+                Some(message) => format!("{error}: {message}"),
+                None => error.to_string(),
+            };
+            return Err(Error::new(
+                "transport",
+                format!("browser rejected the session query: {detail}"),
+            ));
+        }
+        return Ok(value);
     }
-    Err(Error::new(
-        "transport",
-        "browser closed its sign-in channel",
-    ))
+    Err(channel_closed())
 }
 
 /// The Splunk Web session key, from the `splunkd_<port>` cookie, once the
@@ -2172,7 +2375,12 @@ mod tests {
             callback: &mut callback,
             reported: HashSet::new(),
         };
-        let key = wait_for_cdp_session(&format!("ws://{address}"), &settings, None, &mut progress)
+        let (socket, _) = connect_async(format!("ws://{address}")).await.unwrap();
+        let mut probe = CdpProbe {
+            channel: Channel::Socket(Box::new(socket)),
+            id: 0,
+        };
+        let key = wait_for_browser_session(&mut probe, &settings, None, &mut progress)
             .await
             .unwrap();
         drop(progress);

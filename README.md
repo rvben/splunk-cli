@@ -118,10 +118,13 @@ to the server's session timeout; commands then fail with an `auth` error and a
 hint to log in again.
 
 Ctrl-C returns exit 130; native browser processes and their private profiles are
-cleaned up. The five-minute deadline includes browser protocol requests. The
-localhost debugging channel bypasses HTTP proxies; management API calls use the
-normal `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment settings. `--ca-cert`
-configures API trust; the browser uses its own certificate trust settings.
+cleaned up. The five-minute deadline includes browser protocol requests. On
+Linux and macOS, Chrome, Edge and Chromium are controlled over a private pipe
+(`--remote-debugging-pipe`) that no other local process can reach; Firefox, and
+browsers on Windows, use a debugging port on 127.0.0.1 that bypasses HTTP
+proxies. Management API calls use the normal `HTTPS_PROXY`, `HTTP_PROXY`, and
+`NO_PROXY` environment settings. `--ca-cert` configures API trust; the browser
+uses its own certificate trust settings.
 
 ## Terminal workspace
 

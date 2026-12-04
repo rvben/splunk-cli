@@ -56,7 +56,7 @@ parse-only checks, logs, bounded and streaming exports, recovery, and cleanup.
 | Enterprise 9.4.9, Linux x64 | Live CI matrix |
 | Linux/macOS/Windows | CLI, HTTP fixture and schema regression tests in CI |
 | Private CA TLS | Public CLI: untrusted connection rejected, explicit CA accepted |
-| HTTP proxy with browser login | Localhost debugging bypasses the proxy |
+| Chromium sign-in on Linux/macOS | Public CLI: DevTools over a private pipe, no debugging port; browser exit reported as closed |
 | Native browser cancellation | Public CLI: exit 130, browser termination, profile removal |
 | Windows browser cancellation | Public CLI: hard termination closes the browser and removes its profile |
 | Chromium CDP, Firefox BiDi, WSL PowerShell | Protocol fixtures; no external identity provider in CI |
