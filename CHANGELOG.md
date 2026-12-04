@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/rvben/splunk-cli/compare/v0.1.3...v0.1.4) - 2026-12-04
+
+### Added
+
+- **auth**: sign in through Chromium over a private DevTools pipe on Linux and macOS ([e20d91c](https://github.com/rvben/splunk-cli/commit/e20d91c4b2ed8add1d17e94dd25e95037688c21d))
+
 ## [0.1.3](https://github.com/rvben/splunk-cli/compare/v0.1.2...v0.1.3) - 2026-11-27
 
 ### Fixed
