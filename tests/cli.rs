@@ -851,7 +851,16 @@ server.serve_forever()
     let failure = tokio::task::spawn_blocking(move || cmd.output().unwrap())
         .await
         .unwrap();
-    error(&failure, 10, "transport");
+    let rejected = error(&failure, 10, "transport");
+    let cause = rejected["details"]["cause"].as_str().unwrap();
+    assert!(
+        cause.contains("UnknownIssuer"),
+        "the cause names the untrusted issuer: {cause}"
+    );
+    assert!(
+        !cause.contains("127.0.0.1"),
+        "the cause leaves out the request URL: {cause}"
+    );
     let mut cmd = command(&["server", "info", "--ca-cert", certificate.to_str().unwrap()]);
     cmd.env("SPLUNK_URL", url)
         .env("SPLUNK_TOKEN", "test-secret")

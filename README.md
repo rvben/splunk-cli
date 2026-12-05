@@ -337,7 +337,7 @@ Closed stdout pipelines (for example, `| head`) exit quietly with success. JSON 
 | 7 | `conflict` | Ambiguous resource or results not yet complete |
 | 8 | `confirmation_required` | Missing `--yes` |
 | 9 | `timeout` | HTTP request or search wait timed out |
-| 10 | `transport` | Network or TLS failure |
+| 10 | `transport` | Network or TLS failure; `details.cause` names the underlying error |
 | 11 | `invalid_response` | Unexpected, malformed, or oversized response |
 | 12 | `io` | Local filesystem or output failure |
 | 130 | `interrupted` | Stopped waiting; existing search job preserved |

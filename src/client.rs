@@ -362,9 +362,61 @@ fn network_error(error: reqwest::Error) -> Error {
             "Splunk request timed out; a submitted job may still be running",
         )
     } else {
+        // The URL is left out: the request's query string can carry search text.
         Error::new(
             "transport",
             "Cannot communicate with Splunk; check the management URL, network, and TLS certificate",
         )
+        .details(json!({"cause": error_chain(&error.without_url())}))
+    }
+}
+
+/// An error and its sources, outermost first, as one bounded line. A source
+/// whose text its parent already repeats is skipped.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(next) = source {
+        let text = next.to_string();
+        if !parts.last().is_some_and(|last| last.contains(&text)) {
+            parts.push(text);
+        }
+        source = next.source();
+    }
+    parts.join(": ").chars().take(2048).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_chain;
+
+    #[derive(Debug)]
+    struct Layer(&'static str, Option<Box<Layer>>);
+
+    impl std::fmt::Display for Layer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Layer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|layer| layer as _)
+        }
+    }
+
+    #[test]
+    fn error_chain_lists_every_source_once() {
+        let error = Layer(
+            "error sending request",
+            Some(Box::new(Layer(
+                "client error (Connect): connection refused",
+                Some(Box::new(Layer("connection refused", None))),
+            ))),
+        );
+        assert_eq!(
+            error_chain(&error),
+            "error sending request: client error (Connect): connection refused"
+        );
     }
 }
