@@ -792,7 +792,7 @@ async fn private_ca_tls_requires_explicit_trust_and_validates_the_server() {
     ]);
     let ready = dir.path().join("ready");
     let script = r#"
-import http.server, ssl, sys
+import http.server, os, ssl, sys
 from pathlib import Path
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -807,7 +807,9 @@ server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(sys.argv[1], sys.argv[2])
 server.socket = context.wrap_socket(server.socket, server_side=True)
-Path(sys.argv[3]).write_text(str(server.server_port))
+# Publish the port atomically: the test polls for the file and must never read it half-written.
+Path(sys.argv[3] + '.tmp').write_text(str(server.server_port))
+os.replace(sys.argv[3] + '.tmp', sys.argv[3])
 server.serve_forever()
 "#;
     struct Cleanup(std::process::Child);
@@ -839,10 +841,8 @@ server.serve_forever()
         );
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    let url = format!(
-        "https://127.0.0.1:{}",
-        std::fs::read_to_string(ready).unwrap()
-    );
+    let port: u16 = std::fs::read_to_string(ready).unwrap().parse().unwrap();
+    let url = format!("https://127.0.0.1:{port}");
     let mut cmd = command(&["server", "info"]);
     cmd.env("SPLUNK_URL", &url)
         .env("SPLUNK_TOKEN", "test-secret")
@@ -2572,7 +2572,10 @@ fn terminating_windows_login_closes_its_browser_and_removes_the_private_profile(
 fn main() {
     let profile = std::env::args().find_map(|a| a.strip_prefix("--user-data-dir=").map(str::to_owned)).unwrap();
     std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(std::env::var("BROWSER_TEST_READY").unwrap(), format!("{}\n{}\n", std::process::id(), profile)).unwrap();
+    // Publish atomically: the test polls for the file and must never read it half-written.
+    let ready = std::env::var("BROWSER_TEST_READY").unwrap();
+    std::fs::write(format!("{ready}.tmp"), format!("{}\n{}\n", std::process::id(), profile)).unwrap();
+    std::fs::rename(format!("{ready}.tmp"), ready).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
 "#).unwrap();
