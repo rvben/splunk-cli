@@ -4,3 +4,10 @@ strict = true
 
 [automation]
 security_remediation = true
+
+[audit]
+ignore-advisories = [
+  { id = "RUSTSEC-2026-0370", reason = "RustSec classifies zvariant as unmaintained, without a security category or fixed release. Retain the current dependency pending a migration review.", expires = "2027-01-05" },
+  { id = "RUSTSEC-2026-0371", reason = "RustSec classifies zbus_names as unmaintained, without a security category or fixed release. Retain the current dependency pending a migration review.", expires = "2027-01-05" },
+  { id = "RUSTSEC-2026-0372", reason = "RustSec classifies zvariant_derive as unmaintained, without a security category or fixed release. Retain the current dependency pending a migration review.", expires = "2027-01-05" },
+]
