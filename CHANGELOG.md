@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/rvben/splunk-cli/compare/v0.1.4...v0.1.5) - 2026-12-06
+
+### Added
+
+- report the underlying cause of transport errors ([7ef5255](https://github.com/rvben/splunk-cli/commit/7ef52555f6fb3e62eb466fa27e669e44db742a59))
+
+### Fixed
+
+- **auth**: keep Windows browser sign-in traffic off HTTP proxies ([ffa0443](https://github.com/rvben/splunk-cli/commit/ffa04439fff44d60d787ca0e876c7e1bb5804fd5))
+- **deps**: update vulnerable dependencies and review maintenance notices ([d277c8e](https://github.com/rvben/splunk-cli/commit/d277c8e62090cd0c94c6f77c27428e9695bb18c1))
+
 ## [0.1.4](https://github.com/rvben/splunk-cli/compare/v0.1.3...v0.1.4) - 2026-12-04
 
 ### Added
