@@ -639,7 +639,16 @@ try {
         Assert-Lifeline
         if ($process.HasExited) { throw "Browser closed before sign-in completed ($($process.ExitCode))." }
         try {
-            $version = Invoke-RestMethod -UseBasicParsing "http://127.0.0.1:$debugPort/json/version" -TimeoutSec 2
+            # The DevTools endpoint is on loopback and must never go through a
+            # configured proxy: PowerShell 7 sends even 127.0.0.1 to HTTP_PROXY.
+            $request = [Net.WebRequest]::Create("http://127.0.0.1:$debugPort/json/version")
+            $request.Proxy = $null
+            $request.Timeout = 2000
+            $response = $request.GetResponse()
+            try {
+                $reader = [IO.StreamReader]::new($response.GetResponseStream())
+                $version = $reader.ReadToEnd() | ConvertFrom-Json
+            } finally { $response.Dispose() }
         } catch {}
         if (-not $version) { Start-Sleep -Milliseconds 200 }
     }
@@ -649,6 +658,7 @@ try {
 
     Write-Stage 'browser-channel-ready'
     $socket = [Net.WebSockets.ClientWebSocket]::new()
+    $socket.Options.Proxy = $null
     $connectTimeout = [Threading.CancellationTokenSource]::new(5000)
     try { $socket.ConnectAsync([Uri]$version.webSocketDebuggerUrl, $connectTimeout.Token).GetAwaiter().GetResult() }
     finally { $connectTimeout.Dispose() }
