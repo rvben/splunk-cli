@@ -1,4 +1,6 @@
-FROM rust:1.100.0-bookworm AS build
+# upd: github-releases rust-lang/rust
+ARG RUST_VERSION=1.100.0
+FROM rust:${RUST_VERSION}-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
