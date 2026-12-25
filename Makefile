@@ -1,5 +1,7 @@
-.PHONY: build release test test-tui-pty test-live test-live-matrix lint fmt check conformance clean install release-patch release-minor release-major update-deps
+.PHONY: build release test test-tui-pty test-live test-live-matrix lint fmt check msrv ci-tools conformance clean install release-patch release-minor release-major update-deps
 
+# The minimum supported Rust version, as a rustup toolchain name.
+MSRV = $(shell sed -n 's/^rust-version = "\([0-9]*\.[0-9]*\)"$$/\1.0/p' Cargo.toml)
 DEBUG_BINARY = $(or $(CARGO_TARGET_DIR),target)/debug/splunk-cli
 
 build:
@@ -33,6 +35,14 @@ fmt:
 check: lint test
 
 # Score the binary against The CLI Spec (clispec.dev). Requires `clispec`.
+# Check that the crate builds on the declared minimum supported Rust version.
+msrv:
+	cargo +$(MSRV) check --locked --all-targets
+
+# Install the pinned clispec scorer the conformance target needs.
+ci-tools:
+	cargo install --git https://github.com/rvben/clispec-cli --rev 78a7b645354f1049fc74a0807de2972dcb5e3db5 --locked clispec
+
 conformance: build
 	python3 scripts/score-clispec.py "$(DEBUG_BINARY)"
 

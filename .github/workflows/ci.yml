@@ -30,18 +30,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.100.1  # upd: github-releases rust-lang/rust
-      - run: cargo test --locked
+      - run: make test
       - name: Test interactive terminal handoff
         if: runner.os != 'Windows'
         run: make test-tui-pty
   msrv:
-    env:
-      RUSTUP_TOOLCHAIN: "1.90.0"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@7dcc700092a1a8b9c17ba0e140b4e34e93000946 # 1.90.0
-      - run: cargo check --locked --all-targets
+      - run: make msrv
   conformance:
     runs-on: ubuntu-latest
     steps:
@@ -49,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.100.1  # upd: github-releases rust-lang/rust
-      - run: cargo install --git https://github.com/rvben/clispec-cli --rev 78a7b645354f1049fc74a0807de2972dcb5e3db5 --locked clispec
+      - run: make ci-tools
       - run: make conformance
   all-checks-passed:
     name: All checks passed
